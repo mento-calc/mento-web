@@ -12,6 +12,13 @@ import beam
 
 CODES = ["ACI 318-19", "CIRSOC 201-25", "EN 1992-2004"]
 FIT = ("clear_spacing_below_min", "clear_spacing_below_vibrator", "bars_do_not_fit")
+# The example's third combination carries N_x = 30 kN, which mento designs the flexure without and
+# says so, as information: it is all the example has to say.
+EXAMPLE_NOTICES = ["axial_compression_not_in_flexure"]
+
+
+def codes_of(result):
+    return [notice["code"] for notice in result["notices"]]
 
 
 def solve(**changes):
@@ -71,14 +78,53 @@ def test_a_designed_second_row_stays_in_the_second_row():
 
 
 def test_a_design_that_does_not_close_says_the_section_is_too_small():
-    """No layout that fits a 12 cm web carries 40 kNm: mento keeps the closest and says what it carries."""
-    result = solve(**{**NARROW, "forces": [{"label": "U", "M_y": 40, "V_z": 50}]})
+    """No layout that fits a 12 cm web carries 55 kNm: mento keeps the closest and says what it carries."""
+    result = solve(**{**NARROW, "forces": [{"label": "U", "M_y": 55, "V_z": 50}]})
     assert result["ok"] and not result["complies"]
     assert result["ledger"][0]["dcr"] > 1
     codes = {notice["code"]: notice for notice in result["notices"]}
     assert {"As_below_required", "section_too_small_for_moment"} <= set(codes)
     assert codes["section_too_small_for_moment"]["severity"] == "bad"
-    assert "40 kN" in codes["section_too_small_for_moment"]["message"]
+    assert "55 kN" in codes["section_too_small_for_moment"]["message"]
+
+
+def test_a_third_row_is_read_as_a_third_row():
+    """No layout in two rows of a 12 cm web carries 40 kNm, so mento 1.8 lays a third: n_1, n_3 and n_5,
+    each two bars. Read as n_1 | n_3 + n_4 they would be four bars in the second row, which do not fit."""
+    result = solve(**{**NARROW, "forces": [{"label": "U", "M_y": 40, "V_z": 50}]})
+    assert result["layouts"]["bot"] == {"n1": 2, "d1": 12.0, "n3": 2, "d3": 12.0, "n5": 2, "d5": 10.0}
+    assert result["rows"]["bot"] == ["2Ø12", "2Ø12", "2Ø10"]
+    assert labels(result["section"], "bot") == ["2Ø12", "2Ø12", "2Ø10"]
+    bottom = [bar for bar in result["section"]["bars"] if bar["kind"] == "main" and bar["y"] < 15]
+    assert len({bar["y"] for bar in bottom}) == 3
+    assert result["complies"] and not any(notice["code"] in FIT for notice in result["notices"])
+
+
+DEEP = {"width": 12, "height": 60, "forces": [{"label": "U", "M_y": 130, "V_z": 50}]}
+
+
+def test_every_option_of_a_four_row_design_has_four_rows():
+    """Past two rows, every layout mento offers a face has as many: an alternative picked keeps them."""
+    result = solve(**DEEP)
+    assert [len(option["rows"]) for option in result["options"]["bot"]] == [4, 4, 4]
+    last = result["options"]["bot"][-1]
+    assert last["layout"] == {f"{key}{slot}": value for slot in (1, 3, 5, 7) for key, value in (("n", 2), ("d", 12.0))}
+    picked = solve(**DEEP, choice={"bot": last["signature"]})
+    assert picked["selected"]["bot"] == 2 and picked["rows"]["bot"] == ["2Ø12"] * 4
+    assert labels(picked["section"], "bot") == ["2Ø12"] * 4
+    assert picked["complies"] and not any(notice["code"] in FIT for notice in picked["notices"])
+
+
+def test_check_mode_takes_a_third_and_a_fourth_row():
+    rebar = {
+        "bot": {"n1": 2, "d1": 12, "n3": 2, "d3": 12, "n5": 2, "d5": 12, "n7": 2, "d7": 10},
+        "top": {"n1": 2, "d1": 12},
+        "stirrups": {"n": 2, "d": 6, "s": 11},
+    }
+    result = solve(mode="check", rebar=rebar, **DEEP)
+    assert result["rows"]["bot"] == ["2Ø12", "2Ø12", "2Ø12", "2Ø10"]
+    assert labels(result["section"], "bot") == ["2Ø12", "2Ø12", "2Ø12", "2Ø10"]
+    assert result["flexure"]["bottom"]["bars"] == "6Ø12+2Ø10"
 
 
 def test_groups_that_fit_one_row_stay_in_it():
@@ -274,7 +320,7 @@ def test_the_minimum_is_the_effective_one():
     assert top["bars"] == "2Ø12+1Ø10"
     area = float(top["A_s"].split()[0])
     assert float(top["A_s_min_eff"].split()[0]) <= area < float(top["A_s_min"].split()[0])
-    assert top["complies"] and result["notices"] == []
+    assert top["complies"] and codes_of(result) == EXAMPLE_NOTICES
 
 
 def test_steel_below_the_effective_minimum_fails():
@@ -362,20 +408,20 @@ def test_one_leg_is_an_input_error():
 WIDE = {"code": "ACI 318-19", "width": 60, "height": 40, "forces": [{"label": "U", "M_y": 250, "V_z": 300, "N_x": 0}]}
 
 
-def test_a_wide_beam_is_designed_with_four_legs_and_a_bar_at_each():
-    """One perimeter stirrup and two legs between its own, each holding a bar on both faces: seven
-    bottom bars for four legs, and mounting bars on the face no combination puts in tension."""
+def test_a_wide_beam_is_designed_with_three_legs_and_a_bar_at_each():
+    """One perimeter stirrup and a leg in the middle, each holding a bar on both faces: since mento
+    1.8 an odd count of legs is offered too, and three are lighter here than four. Mounting bars
+    hold the face no combination puts in tension."""
     result = solve(**WIDE)
     section = result["section"]
-    assert result["rebar"] == {"bot": "7Ø20", "top": "", "st": "1e+2rØ10/17cm"}  # a stirrup and two legs
-    assert len(section["closed"]) == 1 and len(section["ties"]) == 2
+    assert result["rebar"] == {"bot": "3Ø32", "top": "", "st": "1e+1rØ10/15cm"}  # a stirrup and a leg
+    assert len(section["closed"]) == 1 and len(section["ties"]) == 1
     (perimeter,) = section["closed"]
     centre = section["cover"] + section["stirrup"]["d"] / 2  # the centreline of the perimeter stirrup
     assert (perimeter["x0"], perimeter["y0"]) == (centre, centre)
     assert (perimeter["x1"], perimeter["y1"]) == (section["width"] - centre, section["height"] - centre)
-    assert [tie["x"] for tie in section["ties"]] == [21.0, 39.0]  # evenly between the outer legs
-    assert [tie["side"] for tie in section["ties"]] == [1, -1]  # their hooks open towards the middle
-    assert result["mounting"] == [{"face": "top", "bars": "4Ø8"}]
+    assert [tie["x"] for tie in section["ties"]] == [30.0]  # halfway between the outer legs
+    assert result["mounting"] == [{"face": "top", "bars": "3Ø8"}]
     assert result["complies"] and result["notices"] == []
 
 
@@ -394,7 +440,8 @@ def test_a_beam_60_cm_deep_gets_the_skin_mento_proposes():
     skin = [bar for bar in result["section"]["bars"] if bar["kind"] == "skin"]
     assert len(skin) == 2 and {bar["x"] for bar in skin} == {3.5, 16.5}  # one against each side face
     assert labels(result["section"], "skin") == ["1Ø8"]
-    assert result["notices"] == []  # proposed, not required: nothing to say
+    assert codes_of(result) == EXAMPLE_NOTICES  # proposed, not required: nothing to say of the skin
+    assert result["notices"][0]["severity"] == "info"
     assert solve(height=50)["skin"] is None
 
 
@@ -494,7 +541,7 @@ def test_a_section_carries_both_faces_and_its_stirrups_by_their_legs():
     layouts = data["layouts"]
     row = sheets([data])["Sections"].iloc[1]
     for face in ("bot", "top"):
-        for index in (1, 2, 3, 4):
+        for index in (1, 2, 3, 4):  # n5..n8 are written only when a beam uses them
             assert row[f"n{index}_{face}"] == layouts[face].get(f"n{index}", 0), (face, index)
             assert row[f"db{index}_{face}"] == layouts[face].get(f"d{index}", 0), (face, index)
     stirrups = layouts["st"]
@@ -531,6 +578,23 @@ def test_a_beam_with_no_top_bars_and_three_legs_is_written_as_it_is():
     data = saved(mode="check", width=30, rebar=rebar, forces=[{"label": "U", "M_y": 120, "V_z": 150}])
     row = sheets([data])["Sections"].iloc[1]
     assert [row["n1_top"], row["db1_top"], row["n1_bot"], row["db1_bot"], row["legs"]] == [0, 0, 3, 16, 3]
+
+
+def test_a_beam_in_four_rows_is_written_with_them_and_read_back():
+    """The third and fourth rows go in BeamSummary's optional columns, and mento checks the beam it
+    reads back as the page did."""
+    from mento import BeamSummary
+
+    data = saved(**DEEP)
+    row = sheets([data])["Sections"].iloc[1]
+    assert [row[f"n{index}_bot"] for index in (1, 3, 5, 7)] == [2, 2, 2, 2]
+    assert [row[f"db{index}_bot"] for index in (1, 3, 5, 7)] == [12, 12, 10, 10]
+    concrete, steel = common.materials(data)
+    summary = BeamSummary.from_excel(concrete, steel, excel([data]))
+    summary.check()
+    (verdict,) = summary.results
+    page = {row["key"]: row["dcr"] for row in json.loads(beam.run(json.dumps(data)))["ledger"]}
+    assert round(verdict.bottom.DCR, 3) == page["flexure_bottom"]
 
 
 def failed(beams):

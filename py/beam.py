@@ -19,6 +19,7 @@ from mento import BeamSummary, Forces, Node, RectangularBeam, ureg
 from mento.cage_detailing import CageDetailingError, build_cage_detailing
 from mento.design_results import STIRRUPS, transverse_notation
 from mento.plots.sections import steel_ratio
+from mento.settings import BAR_GROUPS, MAX_LAYERS
 
 # The worked example every visitor opens: it must pass with every DCR between 0.7 and 0.9, and
 # the home's hero shows its result (py/test_site.py checks that the two agree).
@@ -80,11 +81,12 @@ def _build_beam(data: dict[str, Any]) -> RectangularBeam:
 
 
 def _row(layout: dict[str, Any], layer: int) -> list[tuple[int, float]]:
-    """The bar groups of one row of a face (1 nearest the face, 2 behind it): ``(n, d)`` pairs, ``d``
-    as the layout names the bar (its diameter in mm, or its ASTM size).
+    """The bar groups of one row of a face (1 nearest the face, up to 4 inwards): ``(n, d)`` pairs,
+    ``d`` as the layout names the bar (its diameter in mm, or its ASTM size).
 
     A layout names the row of every group, as mento's setters do: n1 and n2 are the corner and
-    the inner bars of the first row, n3 and n4 those of the second.
+    the inner bars of the first row, n3 and n4 those of the second, n5/n6 and n7/n8 the third and
+    the fourth.
     """
     return [
         (int(layout[f"n{index}"]), float(layout[f"d{index}"]))
@@ -95,7 +97,7 @@ def _row(layout: dict[str, Any], layer: int) -> list[tuple[int, float]]:
 
 def _rows(layout: dict[str, Any]) -> list[list[tuple[int, float]]]:
     """The rows of a face that carry bars, nearest the face first."""
-    return [row for row in (_row(layout, 1), _row(layout, 2)) if row]
+    return [row for row in (_row(layout, layer) for layer in range(1, MAX_LAYERS + 1)) if row]
 
 
 def _geometry(beam: RectangularBeam) -> tuple[Any, bool]:
@@ -147,7 +149,7 @@ def _section(beam: RectangularBeam, layouts: dict[str, Any], units: common.Units
     ]
     labels: list[dict[str, Any]] = []
     for face, group in (("top", "top"), ("bottom", "bot")):
-        for layer in (1, 2):
+        for layer in range(1, MAX_LAYERS + 1):
             row, placed = _row(layouts.get(group) or {}, layer), geometry.bars_on(face, layer)
             if row and placed:
                 labels.append({"y": height(placed), "bars": _group_bars(row, units), "kind": group})
@@ -270,41 +272,84 @@ def _face(face: Any, units: common.Units) -> dict[str, Any]:
 _FIT_CODES = ("clear_spacing_below_min", "clear_spacing_below_vibrator", "bars_do_not_fit")
 
 
-def _fits_one_row(data: dict[str, Any], stirrups: dict[str, Any], face: str, layers: Any) -> bool:
-    """Whether two bar groups fit side by side in the row nearest the face, as mento judges the
-    spacing: on a fresh beam with the stirrups the design finished with, read off its warnings
-    (the bar spacing needs no check)."""
+def _fits(data: dict[str, Any], stirrups: dict[str, Any], face: str, layout: dict[str, Any]) -> bool:
+    """Whether a face's layout fits, as mento judges the spacing: on a fresh beam with the stirrups
+    the design finished with, read off its warnings (the bar spacing needs no check)."""
     probe = _build_beam(data)
-    units = common.units_of(data)
-    if stirrups:
-        probe.set_transverse_rebar(
-            n_legs=int(stirrups["n"]), d_b=units.bar(stirrups["d"]), s_l=stirrups["s"] * ureg(units.length)
-        )
-    first, second = layers
-    setter = probe.set_longitudinal_rebar_bot if face == "bot" else probe.set_longitudinal_rebar_top
-    setter(n1=int(first.n), d_b1=first.d_b, n2=int(second.n), d_b2=second.d_b)
+    _apply_layouts(probe, {face: layout, "st": stirrups}, common.units_of(data))
     name = "bottom" if face == "bot" else "top"
     return not any(warning.code in _FIT_CODES and warning.face == name for warning in probe.warnings)
 
 
-def _layers_layout(data: dict[str, Any], stirrups: dict[str, Any], face: str, layers: Any) -> dict[str, Any]:
+def _row_splits(layers: list[Any]) -> list[list[list[Any]]]:
+    """Every way mento's search could have laid these groups out in rows, fewest rows first.
+
+    A row is its corner bars and, maybe, the bars between them. Every row behind the first opens
+    with two corner bars and holds no more bars than the row in front of it, as the search lays
+    them; a face takes at most ``MAX_LAYERS`` rows."""
+    splits: list[list[list[Any]]] = []
+
+    def walk(start: int, rows: list[list[Any]]) -> None:
+        if start == len(layers):
+            splits.append(rows)
+            return
+        if len(rows) == MAX_LAYERS:
+            return
+        for size in (2, 1):  # the row in front full before the one behind it
+            row = layers[start : start + size]
+            if len(row) < size:
+                continue
+            if rows and (row[0].n != 2 or sum(group.n for group in row) > sum(group.n for group in rows[-1])):
+                continue
+            walk(start + size, [*rows, row])
+
+    walk(0, [])
+    return sorted(splits, key=len)
+
+
+def _layers_layout(
+    data: dict[str, Any], stirrups: dict[str, Any], face: str, layers: Any, rows: int | None = None
+) -> dict[str, Any]:
     """A face's layout, with the row of every group, from the layers of a mento ``RebarOption``.
 
-    Those layers are the groups n_1..n_4 of the search that carry bars, in order, so an empty
-    group leaves no trace: two layers are n_1 + n_2 in one row, or n_1 and n_3 in two, and three
-    are n_1 + n_2 | n_3 or n_1 | n_3 + n_4. The search ranks a second row below a first that
-    holds the same bars, and mento keeps one option per set of layers, the better ranked; so the
-    groups go in the first row when they fit there and in the second when they do not.
+    Those layers are the groups n_1..n_8 of the search that carry bars, in order, so an empty
+    group leaves no trace: three layers are n_1 + n_2 | n_3, n_1 | n_3 + n_4 or n_1 | n_3 | n_5.
+    The search ranks a second row below a first that holds the same bars, and mento keeps one
+    option per set of layers, the better ranked; so the groups go in the fewest rows they fit in.
+    It reaches a third row only when no layout in two carries the moment, and then every option
+    of the face has as many rows: ``rows``, when the design applied one that deep; otherwise two
+    at most.
     """
-    layers = [layer for layer in layers if layer.n][:4]
-    slots = (1, 2, 3, 4)
-    if len(layers) in (2, 3) and not _fits_one_row(data, stirrups, face, layers[:2]):
-        slots = (1, 3, 4)
+    layers = [layer for layer in layers if layer.n][: len(BAR_GROUPS)]
+    splits = [split for split in _row_splits(layers) if (len(split) == rows if rows else len(split) <= 2)]
+    if not splits:  # nothing the search lays out: the groups in order, as mento numbers them
+        splits = [[layers[index : index + 2] for index in range(0, len(layers), 2)]]
     units = common.units_of(data)
+
+    def layout_of(split: list[list[Any]]) -> dict[str, Any]:
+        layout: dict[str, Any] = {}
+        for row, groups in enumerate(split):
+            for slot, layer in enumerate(groups, start=2 * row + 1):
+                layout[f"n{slot}"] = int(layer.n)
+                layout[f"d{slot}"] = units.bar_of(layer.d_b)
+        return layout
+
+    candidates = [layout_of(split) for split in splits]
+    if len(candidates) == 1:
+        return candidates[0]
+    return next((layout for layout in candidates if _fits(data, stirrups, face, layout)), candidates[0])
+
+
+def _applied_layout(beam: RectangularBeam, face: str, units: common.Units) -> dict[str, Any]:
+    """The layout a design left on a face, read off its geometry, which names the group of every
+    bar: no guessing which row a group went to."""
+    groups: dict[int, list[Any]] = {}
+    for bar in beam.section_geometry.bars_on(face):
+        groups.setdefault(bar.group, []).append(bar.d_b)
     layout: dict[str, Any] = {}
-    for slot, layer in zip(slots, layers, strict=False):
-        layout[f"n{slot}"] = int(layer.n)
-        layout[f"d{slot}"] = units.bar_of(layer.d_b)
+    for group in sorted(groups):
+        layout[f"n{group}"] = len(groups[group])
+        layout[f"d{group}"] = units.bar_of(groups[group][0])
     return layout
 
 
@@ -320,9 +365,10 @@ def _rebar_layouts(rebar: dict[str, Any]) -> dict[str, Any]:
     """What the user typed in check mode, in the same shape."""
 
     def face(values: dict[str, Any]) -> dict[str, Any]:
-        """n1 + n2 in the first row, n3 + n4 in the second, as the page and mento number them."""
+        """n1 + n2 in the first row, n3 + n4 in the second and so on to n7 + n8, as the page and mento
+        number them."""
         layout: dict[str, Any] = {}
-        for index in range(1, 5):
+        for index in BAR_GROUPS:
             n = int(values.get(f"n{index}") or 0)
             if n:
                 layout[f"n{index}"] = n
@@ -347,7 +393,7 @@ def _signature(layout: dict[str, Any]) -> str:
     """Short, stable name of a layout: what the URL keeps and what re-picks it after a recalc."""
     if "n" in layout:
         return f"{layout['n']:g}x{layout['d']:g}@{layout['s']:g}"
-    return "+".join(f"{layout[f'n{i}']:g}x{layout[f'd{i}']:g}" for i in range(1, 5) if layout.get(f"n{i}"))
+    return "+".join(f"{layout[f'n{i}']:g}x{layout[f'd{i}']:g}" for i in BAR_GROUPS if layout.get(f"n{i}"))
 
 
 def _layout_bars(layout: dict[str, Any], units: common.Units) -> str:
@@ -365,7 +411,7 @@ def _layout_bars(layout: dict[str, Any], units: common.Units) -> str:
         )
         return f"{legs}{units.labels['length']}"
     counts: dict[float, int] = {}
-    for index in range(1, 5):
+    for index in BAR_GROUPS:
         n = int(layout.get(f"n{index}") or 0)
         if n:
             counts[layout[f"d{index}"]] = counts.get(layout[f"d{index}"], 0) + n
@@ -387,7 +433,7 @@ def _layout_area(layout: dict[str, Any], units: common.Units) -> str:
         legs = layout["n"] * units.bar_area(layout["d"])  # per stirrup line
         return f"{legs * units.run / layout['s']:.2f} {units.labels['per_length']}"
     total = sum(
-        int(layout.get(f"n{i}") or 0) * units.bar_area(layout[f"d{i}"]) for i in range(1, 5) if layout.get(f"n{i}")
+        int(layout.get(f"n{i}") or 0) * units.bar_area(layout[f"d{i}"]) for i in BAR_GROUPS if layout.get(f"n{i}")
     )
     return f"{total:.2f} {units.labels['area']}"
 
@@ -395,7 +441,7 @@ def _layout_area(layout: dict[str, Any], units: common.Units) -> str:
 def _apply_layouts(beam: RectangularBeam, layouts: dict[str, Any], units: common.Units) -> None:
     def kwargs(layout: dict[str, Any]) -> dict[str, Any]:
         out: dict[str, Any] = {}
-        for index in range(1, 5):
+        for index in BAR_GROUPS:
             n = int(layout.get(f"n{index}") or 0)
             out[f"n{index}"] = n
             out[f"d_b{index}"] = units.bar(layout[f"d{index}"]) if n else None
@@ -456,11 +502,14 @@ def _options(data: dict[str, Any], beam: RectangularBeam) -> dict[str, list[dict
         _stirrup_layout(beam.reinforcement.transverse, units)
     ]
     flexure = beam.flexure_design
-    candidates = {
-        group: [_layers_layout(data, stirrups[0], group, option.layers) for option in face.options]
-        or [_layers_layout(data, stirrups[0], group, face.layers)]
-        for group, face in (("bot", flexure.bottom), ("top", flexure.top))
-    }
+    candidates: dict[str, list[dict[str, Any]]] = {}
+    for group, name, face in (("bot", "bottom", flexure.bottom), ("top", "top", flexure.top)):
+        # the applied layout is on the beam, its rows known; past two, every option has as many
+        applied = _applied_layout(beam, name, units)
+        rows = len(_rows(applied))
+        deep = rows if rows > 2 else None
+        alternatives = [_layers_layout(data, stirrups[0], group, option.layers, deep) for option in face.options[1:]]
+        candidates[group] = [applied, *alternatives]
     candidates["st"] = stirrups
     options: dict[str, list[dict[str, Any]]] = {}
     for group, layouts in candidates.items():
