@@ -10,8 +10,8 @@ const EXAMPLE = {
     { label: "0.9D+1.0E", M_y: -45, V_z: 65, N_x: 30 },
   ],
   rebar: {
-    bot: { n1: 2, d1: 16, n2: 1, d2: 12, n3: 0, d3: 0, n4: 0, d4: 0 },
-    top: { n1: 2, d1: 12, n2: 0, d2: 0, n3: 0, d3: 0, n4: 0, d4: 0 },
+    bot: { n1: 2, d1: 16, n2: 1, d2: 12, n3: 0, d3: 0, n4: 0, d4: 0, n5: 0, d5: 0, n6: 0, d6: 0, n7: 0, d7: 0, n8: 0, d8: 0 },
+    top: { n1: 2, d1: 12, n2: 0, d2: 0, n3: 0, d3: 0, n4: 0, d4: 0, n5: 0, d5: 0, n6: 0, d6: 0, n7: 0, d7: 0, n8: 0, d8: 0 },
     stirrups: { n: 2, d: 6, s: 13 },  // n counts legs, as mento does: one closed stirrup is two
   },
   choice: {},
@@ -25,8 +25,8 @@ const EXAMPLE_US = {
     { label: "0.9D+1.0E", M_y: -58, V_z: 26, N_x: 7 },
   ],
   rebar: {
-    bot: { n1: 2, d1: 6, n2: 0, d2: 0, n3: 0, d3: 0, n4: 0, d4: 0 },
-    top: { n1: 2, d1: 5, n2: 1, d2: 4, n3: 0, d3: 0, n4: 0, d4: 0 },
+    bot: { n1: 2, d1: 6, n2: 0, d2: 0, n3: 0, d3: 0, n4: 0, d4: 0, n5: 0, d5: 0, n6: 0, d6: 0, n7: 0, d7: 0, n8: 0, d8: 0 },
+    top: { n1: 2, d1: 5, n2: 1, d2: 4, n3: 0, d3: 0, n4: 0, d4: 0, n5: 0, d5: 0, n6: 0, d6: 0, n7: 0, d7: 0, n8: 0, d8: 0 },
     stirrups: { n: 2, d: 3, s: 10 },
   },
   choice: {},
@@ -184,8 +184,9 @@ function python(state, result) {
   ]).join("\n");
 }
 
-// A face is four groups, as mento numbers them: n1 + n2 in the first row, n3 + n4 in the second.
-const GROUPS = [1, 2, 3, 4];
+// A face is eight groups, as mento numbers them: n1 + n2 in the first row, n3 + n4 in the second,
+// n5 + n6 and n7 + n8 in the third and the fourth, which a design reaches only when two fall short.
+const GROUPS = [1, 2, 3, 4, 5, 6, 7, 8];
 
 const toLayout = (face_) => {
   const layout = {};
@@ -236,6 +237,11 @@ start({
     // the second rows come last, so a link from before they existed still reads its first eleven
     bot_n3: ["bot", "n3"], bot_d3: ["bot", "d3"], bot_n4: ["bot", "n4"], bot_d4: ["bot", "d4"],
     top_n3: ["top", "n3"], top_d3: ["top", "d3"], top_n4: ["top", "n4"], top_d4: ["top", "d4"],
+    // and the third and fourth after them, for the same reason
+    bot_n5: ["bot", "n5"], bot_d5: ["bot", "d5"], bot_n6: ["bot", "n6"], bot_d6: ["bot", "d6"],
+    bot_n7: ["bot", "n7"], bot_d7: ["bot", "d7"], bot_n8: ["bot", "n8"], bot_d8: ["bot", "d8"],
+    top_n5: ["top", "n5"], top_d5: ["top", "d5"], top_n6: ["top", "n6"], top_d6: ["top", "d6"],
+    top_n7: ["top", "n7"], top_d7: ["top", "d7"], top_n8: ["top", "n8"], top_d8: ["top", "d8"],
   },
   tables: ["flexure", "shear"],
   drawing,

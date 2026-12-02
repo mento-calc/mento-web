@@ -738,9 +738,10 @@ export async function start(spec) {
   // A ledger row or an option that mento says does not comply is red whatever its DCR.
   const rowState = (row) => (row.complies === false ? "bad" : dcrState(row.dcr));
 
-  // A layout's bars as the page writes them: its first row, and its second under it when it has one.
+  // A layout's bars as the page writes them: its first row, and every row behind it under it.
   const barsHtml = (option) => (option.rows?.length > 1
-    ? `${option.rows[0]}<span class="l2">${t.layer2} ${option.rows[1]}</span>` : option.bars);
+    ? option.rows[0] + option.rows.slice(1).map((row, index) => `<span class="l2">${t[`layer${index + 2}`]} ${row}</span>`).join("")
+    : option.bars);
 
   // Station 3, design mode: one group per rebar family, its options inside (3.6).
   function renderGroups(result) {
@@ -864,10 +865,7 @@ export async function start(spec) {
     renderCodes();
     renderMaterials();
     for (const field of spec.numbers) $(field.id).value = state[field.id];
-    for (const id of barIds) {
-      const [group, key] = spec.bars[id];
-      $(id).value = state.rebar[group][key] ?? 0;
-    }
+    showBars();
     renderCombos();
     renderUnits();
     schedule({ now: true });
@@ -1005,10 +1003,7 @@ export async function start(spec) {
     renderMaterials();
     for (const field of spec.numbers) $(field.id).value = state[field.id];
     $("label").value = state.label;
-    for (const id of barIds) {
-      const [group, key] = spec.bars[id];
-      $(id).value = state.rebar[group][key] ?? 0;
-    }
+    showBars();
     renderCombos();
     renderUnits();
     $("add").disabled = state.forces.length >= 10;
@@ -1053,10 +1048,7 @@ export async function start(spec) {
     // a result from before a change of units names its bars in the other system
     if (!lastResult?.layouts || (lastResult.units || "si") !== state.units) return;
     state.rebar = spec.barsFromLayouts(lastResult.layouts);
-    for (const id of barIds) {
-      const [group, key] = spec.bars[id];
-      $(id).value = state.rebar[group][key] ?? 0;
-    }
+    showBars();
   }
 
   // The links back to the home open it in the page's language (home.js reads ?l=).
@@ -1116,10 +1108,27 @@ export async function start(spec) {
   }
   $("label").value = state.label;
   $("label").addEventListener("input", () => { state.label = $("label").value; schedule(); });
+  // A row of bars marked data-after (a beam's third and fourth layers) shows once the row in front
+  // of it holds bars, or once it holds its own: a design handed over, a link, a saved beam.
+  function revealRows() {
+    for (const row of document.querySelectorAll(".bars[data-after]")) {
+      const ids = [...row.dataset.after.split(" "), ...[...row.querySelectorAll("input")].map((input) => input.id)];
+      row.hidden = !ids.some((id) => num($(id).value) > 0);
+    }
+  }
+
+  function showBars() {
+    for (const id of barIds) {
+      const [group, key] = spec.bars[id];
+      $(id).value = state.rebar[group][key] ?? 0;
+    }
+    revealRows();
+  }
+
+  showBars();
   for (const id of barIds) {
     const [group, key] = spec.bars[id];
-    $(id).value = state.rebar[group][key] ?? 0;
-    numberField($(id), () => { state.rebar[group][key] = $(id).value; schedule(); });
+    numberField($(id), () => { state.rebar[group][key] = $(id).value; revealRows(); schedule(); });
   }
   renderCombos();
   setMode(state.mode);
